@@ -1,0 +1,245 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+<xacro:macro name="roswell2_system"
+  params="left_port:=/dev/robot/u2d2_right right_port:=/dev/robot/u2d2_left
+          use_sim:=false use_fake_hardware:=false fake_sensor_commands:=false">
+
+  <!-- ========================================================= -->
+  <!-- LEFT HARDWARE: head + left arm + left gripper -->
+  <!-- ========================================================= -->
+  <ros2_control name="roswell2_left" type="system">
+
+    <xacro:unless value="${use_sim}">
+      <hardware>
+
+        <xacro:if value="${use_fake_hardware}">
+          <plugin>fake_components/GenericSystem</plugin>
+          <param name="fake_sensor_commands">${fake_sensor_commands}</param>
+          <param name="state_following_offset">0.0</param>
+        </xacro:if>
+
+	<!-- 1023 ≈ max speed
+             512  ≈ half speed
+             256  ≈ quarter speed
+             128  ≈ eighth speed
+	     64   ≈ sixteenth speed  -->
+	<xacro:property name="arm_speed" value="64"/>
+
+        <xacro:unless value="${use_fake_hardware}">
+          <plugin>dynamixel_hardware/DynamixelHardware</plugin>
+
+          <param name="usb_port">${left_port}</param>
+          <param name="baud_rate">1000000</param>
+          <param name="protocol_version">1.0</param>
+          <param name="error_timeout_ms">500</param>
+	  <!-- <param name="disable_torque_at_init">true</param> -->
+
+          <!-- LEFT BUS ONLY -->
+	  <param name="joint_ids">1,2,3,4,5,6,7,8,9</param>
+        </xacro:unless>
+
+      </hardware>
+    </xacro:unless>
+
+    <!-- ========================================================= -->
+    <!-- JOINT DEFINITIONS (UNCHANGED, BUT MUST MATCH SPLIT) -->
+    <!-- ========================================================= -->
+  
+    <!-- HEAD (LEFT BUS) -->
+    <joint name="head_F3_pan_joint">
+      <param name="id">1</param>
+      <param name="home_offset">0</param>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+  
+    <joint name="head_tilt_bracket_joint">
+      <param name="id">2</param>
+      <!-- in theory, should be 307, prob need imu -->
+      <param name="home_offset">307</param>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+    </joint>
+  
+    <!-- LEFT ARM LEFTRIGHT BUS) -->
+    <joint name="left_arm_shoulder_pan_joint">
+      <param name="id">3</param>
+      <param name="home_offset">0</param>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+    </joint>
+  
+    <joint name="left_arm_shoulder_lift_joint">
+      <param name="id">4</param>
+      <param name="home_offset">0</param>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <state_interface name="position"/>
+      <command_interface name="position"/>
+    </joint>
+  
+    <joint name="left_arm_upperarm_roll_joint">
+      <param name="id">5</param>
+      <param name="home_offset">0</param>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <state_interface name="position"/>
+      <command_interface name="position"/>
+    </joint>
+  
+    <joint name="left_arm_elbow_flex_joint">
+      <param name="id">6</param>
+      <param name="home_offset">-200</param>
+      <!-- 0  -->
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <state_interface name="position"/>
+      <command_interface name="position"/>
+    </joint>
+  
+    <joint name="left_arm_wrist_flex_joint">
+      <param name="id">7</param>
+      <param name="home_offset">0</param> 
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <state_interface name="position"/>
+      <command_interface name="position"/>
+    </joint>
+  
+    <joint name="left_arm_wrist_roll_joint">
+      <param name="id">8</param>
+      <param name="home_offset">-1024</param>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <state_interface name="position"/>
+      <command_interface name="position"/>
+    </joint>
+  
+    <!--
+    <joint name="left_gripper_left_finger_joint">
+    -->
+    <joint name="left_gripper_gripper">
+      <param name="id">9</param>
+      <param name="home_offset">0</param>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <state_interface name="position"/>
+      <command_interface name="position"/>
+    </joint>
+
+  </ros2_control>
+
+
+  <!-- ========================================================= -->
+  <!-- RIGHT HARDWARE: right arm + right gripper -->
+  <!-- ========================================================= -->
+  <ros2_control name="roswell2_right" type="system">
+
+    <xacro:unless value="${use_sim}">
+      <hardware>
+
+        <xacro:if value="${use_fake_hardware}">
+          <plugin>fake_components/GenericSystem</plugin>
+          <param name="fake_sensor_commands">${fake_sensor_commands}</param>
+          <param name="state_following_offset">0.0</param>
+        </xacro:if>
+
+        <xacro:unless value="${use_fake_hardware}">
+          <plugin>dynamixel_hardware/DynamixelHardware</plugin>
+
+          <param name="usb_port">${right_port}</param>
+          <param name="baud_rate">1000000</param>
+          <param name="protocol_version">1.0</param>
+          <param name="error_timeout_ms">500</param>
+          <param name="disable_torque_at_init">true</param>
+
+          <!-- RIGHT BUS ONLY -->
+	  <param name="joint_ids">10,11,12,13,14,15,16</param>
+        </xacro:unless>
+
+      </hardware>
+    </xacro:unless>
+    <!-- RIGHT GRIPPER -->
+    <!-- RIGHT ARM (RIGHT BUS) -->
+    <joint name="right_arm_shoulder_pan_joint">
+      <param name="id">10</param>
+      <!-- was -907 , err: 5332-->
+      <!-- 907 moves it & colides -->
+      <param name="home_offset">0</param>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+    </joint>
+  
+    <joint name="right_arm_shoulder_lift_joint">
+      <param name="id">11</param>
+      <!-- tried 1021, 1527 -->
+      <param name="home_offset">515</param>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+    </joint>
+  
+    <joint name="right_arm_upperarm_roll_joint">
+      <param name="id">12</param>
+      <param name="home_offset">0</param>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+    </joint>
+  
+    <joint name="right_arm_elbow_flex_joint">
+      <param name="id">13</param>
+      <param name="home_offset">-307</param>
+      <!-- -557  -507 -407 -->
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+    </joint>
+  
+    <joint name="right_arm_wrist_flex_joint">
+      <param name="id">14</param>
+      <param name="home_offset">0</param>
+      <command_interface name="position"/>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <state_interface name="position"/>
+    </joint>
+  
+    <joint name="right_arm_wrist_roll_joint">
+      <param name="id">15</param>
+      <param name="home_offset">0</param>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+    </joint>
+  
+    <!-- RIGHT GRIPPER -->
+    <!-- <joint name="right_gripper_left_finger_joint"> -->
+    <joint name="right_gripper_gripper"> 
+      <param name="id">16</param>
+      <param name="home_offset">0</param>
+      <param name="invert">false</param>
+      <param name="Moving_Speed">${arm_speed}</param>
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+    </joint>
+
+  </ros2_control>
+
+</xacro:macro>
+
+</robot>

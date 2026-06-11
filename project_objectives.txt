@@ -1,0 +1,257 @@
+# 🧭 Project Goal: ROS2 Dynamixel IO Optimization (ros2_control + Workbench)
+
+## 🎯 Primary Objective
+
+Improve **Dynamixel servo IO latency and throughput** in a ROS2 `ros2_control` hardware interface by introducing:
+
+> **GroupSyncRead / GroupSyncWrite optimization**
+
+while preserving:
+
+* correctness of joint state reporting
+* deterministic controller behavior
+* compatibility with existing `dynamixel_workbench` abstraction
+
+---
+
+## 🏗️ Current System Architecture (as implied)
+
+We have a working implementation for my two-armed mobile
+robot with dynamixel protocol servos.  The controller is
+on a RPi5 running ROS2 Jazzy on a ubuntu docker.  The 
+io_loop for servo read/write is currently 3 Hz. In an
+effort, we were trying to use some protocol1 optimizations.
+After several failed attempts, we are now using a flat
+github repository so that we can keep in sync with changes.
+
+It's a new implementation derived from the earlier working
+Protocol1 design based on dynamixel_hardware.cpp. However, 
+several changes were required, including a switch of the 
+runtime from using the dynamixel workbench to the dynamixelSDK.  
+The workbench is still used for a portion of the configuration. 
+The optimizations are:
+
+| Feature        | Implementation                |
+| -------------- | ----------------------------- |
+| Bulk read      | GroupSyncRead                 |
+| Sync write     | GroupSyncWrite                |
+| AX fallback    | itemRead/itemWrite            |
+| Bus separation | 2 PortHandlers                |
+
+So the correct structure is:
+
+U2D2 #1 → itemRead/itemWrite for AX12, 
+          GroupSyncRead + GroupSyncWrite for MX*
+U2D2 #2 → GroupSyncRead + GroupSyncWrite
+AX-12 → optional per-servo fallback or included in bulk
+
+Protocol2 support is not needed for Roswell2.  Here's
+how they work at a high level:
+
+* U2D2 #1 → head + left arm
+* U2D2 #2 → right arm + gripper
+* symmetric arms
+* AX-12 → head pan/tilt
+* MX-28 → grippers
+* MX-128 → shoulder lift
+* MX-64 → rest
+
+### Hardware stack
+
+* `ros2_control_node`
+* custom hardware plugin:
+
+  * `roswell2_left`
+  * `roswell2_right`
+* Dynamixel communication via:
+
+  * `dynamixel_workbench_`
+  * underlying:
+
+    * `packet_handler_`
+    * `port_handler_`
+    * U2D2 serial interface(s)
+
+---
+
+## 🔌 Servo topology constraint (important)
+
+* Servos are split across **multiple U2D2 ports**
+* Each port has its own subset of joints
+* Therefore:
+
+  * sync groups must be **partitioned per port**
+  * NOT global across all joints
+
+---
+
+## 🔁 Current IO behavior (baseline state)
+
+### Reads
+
+* Per-joint reads via:
+  * `dynamixel_workbench_.itemRead(...)`
+* Occur inside:
+  * IO loop (ros2_control update cycle)
+
+### Writes
+
+* Per-joint writes via:
+  * `dynamixel_workbench_.itemWrite(...)`
+
+### Characteristics
+
+* “simple mode” (no grouping)
+* stable and working
+* but:
+  * high latency per servo
+  * serialized transactions
+
+---
+
+## 🚀 Target Optimization
+
+Replace per-joint IO with:
+ -  For each U2D2 port do AX individual IO first, then MX SyncRead/SyncWrite, all in one serialized software pipeline
+
+### Reads
+
+* per U2D2 port group:
+
+  * read all MX servo joint states in a single packet `GroupSyncRead`
+  * In a separate phase, you read all AX servo jont states using
+    dynamixel_workbench itemRead calls.
+
+### Writes
+
+* per U2D2 port group:
+  * `GroupSyncWrite`
+    * write all joint commands in a single packet
+  * In a separate phase, you read all AX servo jont states using
+    dynamixel_workbench itemWrite calls.
+
+---
+
+## ⚠️ Key Constraints / Risks
+
+### 1. Must preserve correctness first
+
+* baseline itemRead/itemWrite must remain working
+* sync mode must be additive initially (not replacement)
+
+---
+
+### 2. Port isolation is mandatory
+
+* joints must be grouped by:
+
+  * U2D2 port
+* no cross-port sync operations
+
+---
+
+### 3. Workbench abstraction exists
+
+* current system is NOT raw packet API
+* uses:
+
+  * `dynamixel_workbench_` wrapper
+* so sync integration must respect:
+
+  * abstraction boundaries OR carefully bypass them
+
+---
+
+### 4. ros2_control timing sensitivity
+
+* IO loop runs under controller manager cycle
+* must avoid:
+
+  * blocking reads
+  * large jitter introduced by sync setup
+
+---
+
+## 🧪 Required migration strategy (phased)
+
+### Phase 1 — Baseline confirmation (NO behavior change)
+
+* identify all:
+
+  * `itemRead`
+  * `itemWrite`
+* map:
+
+  * where they are called
+  * which port each joint belongs to
+
+Goal:
+
+> fully understood IO graph
+
+---
+
+### Phase 2 — Instrumentation only
+
+* add grouping metadata:
+
+  * per-port joint grouping map
+* no sync calls yet
+
+Goal:
+
+> prepare grouping structure safely
+
+---
+
+### Phase 3 — Add GroupSyncRead (parallel path)
+
+* introduce sync read alongside itemRead
+* compare outputs
+* no replacement yet
+
+Goal:
+
+> validate correctness vs baseline
+
+---
+
+### Phase 4 — Switch reads to sync
+
+* disable itemRead loop
+* enable GroupSyncRead per port
+
+Goal:
+
+> reduce read latency
+
+---
+
+### Phase 5 — Add GroupSyncWrite
+
+* same staged approach as reads
+
+Goal:
+
+> full IO optimization
+
+---
+
+### Phase 6 — Cleanup / tuning
+
+* timing alignment
+* buffer sizing
+* cycle optimization
+
+---
+
+## 📌 What “success” looks like
+
+* Same joint state correctness as baseline
+* Reduced IO loop latency (measurable in logs)
+* Stable ros2_control controller performance
+* No desync between:
+
+  * left/right U2D2 buses
+  * controller_manager cycles
+

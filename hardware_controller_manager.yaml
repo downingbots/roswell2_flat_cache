@@ -1,0 +1,161 @@
+/**:
+  controller_manager:
+    ros__parameters:
+
+      ########################################
+      # LEFT SIDE (head + left arm + left gripper)
+      ########################################
+      left_hardware:
+        hardware_plugin: "dynamixel_hardware/DynamixelHardware"
+        usb_port: "/dev/robot/u2d2_left"
+        baud_rate: 1000000
+        protocol_version: 1
+        use_dummy: false
+
+        joints:
+          - name: head_F3_pan_joint
+            id: "1"
+            type: position
+          - name: head_tilt_bracket_joint
+            id: "2"
+            type: position
+          - name: left_arm_shoulder_pan_joint
+            id: "3"
+            type: position
+          - name: left_arm_shoulder_lift_joint
+            id: "4"
+            type: position
+          - name: left_arm_upperarm_roll_joint
+            id: "5"
+            type: position
+          - name: left_arm_elbow_flex_joint
+            id: "6"
+            type: position
+          - name: left_arm_wrist_flex_joint
+            id: "7"
+            type: position
+          - name: left_arm_wrist_roll_joint
+            id: "8"
+            type: position
+          # - name: left_gripper_left_finger_joint
+          - name: left_gripper_gripper
+            id: "9"
+            type: position
+
+      ########################################
+      # RIGHT SIDE (right arm + right gripper)
+      ########################################
+      right_hardware:
+        hardware_plugin: "dynamixel_hardware/DynamixelHardware"
+        usb_port: "/dev/robot/u2d2_right"
+        baud_rate: 1000000
+        protocol_version: 1
+        use_dummy: false
+
+        joints:
+          - name: right_arm_shoulder_pan_joint
+            id: "10"
+            type: position
+          - name: right_arm_shoulder_lift_joint
+            id: "11"
+            type: position
+          - name: right_arm_upperarm_roll_joint
+            id: "12"
+            type: position
+          - name: right_arm_elbow_flex_joint
+            id: "13"
+            type: position
+          - name: right_arm_wrist_flex_joint
+            id: "14"
+            type: position
+          - name: right_arm_wrist_roll_joint
+            id: "15"
+            type: position
+          # - name: right_gripper_left_finger_joint
+          - name: right_gripper_gripper
+            id: "16"
+            type: position
+
+      ########################################
+      # GLOBAL SETTINGS
+      ########################################
+      update_rate: 3  # Hz
+
+      joint_state_broadcaster:
+        type: joint_state_broadcaster/JointStateBroadcaster
+
+      head_controller:
+        type: joint_trajectory_controller/JointTrajectoryController
+
+      left_arm_controller:
+        type: joint_trajectory_controller/JointTrajectoryController
+
+      right_arm_controller:
+        type: joint_trajectory_controller/JointTrajectoryController
+
+      left_gripper_controller:
+        type: position_controllers/GripperActionController
+
+      right_gripper_controller:
+        type: position_controllers/GripperActionController
+
+
+  ########################################
+  # CONTROLLERS (UNCHANGED)
+  ########################################
+
+  head_controller:
+    ros__parameters:
+      joints:
+        - head_F3_pan_joint
+        - head_tilt_bracket_joint
+      interface_name: position
+      command_interfaces: [position]
+      state_interfaces: [position, velocity]
+      allow_partial_joints_goal: true
+
+  left_arm_controller:
+    ros__parameters:
+      joints:
+        - left_arm_shoulder_pan_joint
+        - left_arm_shoulder_lift_joint
+        - left_arm_upperarm_roll_joint
+        - left_arm_elbow_flex_joint
+        - left_arm_wrist_flex_joint
+        - left_arm_wrist_roll_joint
+      interface_name: position
+      command_interfaces: [position]
+      state_interfaces: [position, velocity]
+      allow_partial_joints_goal: true
+
+  right_arm_controller:
+    ros__parameters:
+      joints:
+        - right_arm_shoulder_pan_joint
+        - right_arm_shoulder_lift_joint
+        - right_arm_upperarm_roll_joint
+        - right_arm_elbow_flex_joint
+        - right_arm_wrist_flex_joint
+        - right_arm_wrist_roll_joint
+      interface_name: position
+      command_interfaces: [position]
+      state_interfaces: [position, velocity]
+      allow_partial_joints_goal: true
+
+  left_gripper_controller:
+    ros__parameters:
+      # joint: left_gripper_left_finger_joint
+      joint: left_gripper_gripper
+      interface_name: position
+      command_interfaces: [position]
+      state_interfaces: [position, velocity]
+      allow_partial_joints_goal: true
+
+  right_gripper_controller:
+    ros__parameters:
+      # joint: right_gripper_left_finger_joint
+      joint: right_gripper_gripper
+      interface_name: position
+      command_interfaces: [position]
+      state_interfaces: [position, velocity]
+      allow_partial_joints_goal: true
