@@ -18,9 +18,7 @@
 #include <array>
 #include <limits>
 #include <string>
-#include <vector>
 #include <cmath>
-
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -51,63 +49,60 @@ constexpr const char * const kExtraJointParameters[] = {
   "Velocity_I_Gain",
 };
 
-CallbackReturn DynamixelHardware::on_init(
-  const hardware_interface::HardwareInfo & info)
+CallbackReturn on_init(
+  const hardware_interface::HardwareComponentInterfaceParams & params) override;
 {
   RCLCPP_DEBUG(rclcpp::get_logger(kDynamixelHardware), "on_init");
 
-  if (hardware_interface::SystemInterface::on_init(info) != CallbackReturn::SUCCESS) {
+  if (hardware_interface::SystemInterface::on_init(info) != CallbackReturn::SUCCESS)
+  {
     return CallbackReturn::ERROR;
   }
 
+  // ===== Core joint state =====
   joints_.resize(info_.joints.size(), Joint());
-  joint_ids_.resize(info_.joints.size(), 0);
   joint_models_.resize(info_.joints.size(), 0);
   home_offset_.resize(info_.joints.size(), 0);
   invert_.resize(info_.joints.size(), 0);
-
-  state_cache_ = joints_;
-  command_cache_ = joints_;
-
   last_sent_cmd_.resize(info_.joints.size(), 0);
   first_write_ = true;
   state_valid_ = false;
   running_ = false;
 
+  // ===== Port-group initialization =====
+  port_groups_.clear();
   for (size_t i = 0; i < info_.joints.size(); i++)
   {
-    joint_ids_[i] = std::stoi(info_.joints[i].parameters.at("id"));
-    // RCLCPP_INFO(
-      // rclcpp::get_logger(kDynamixelHardware),
-      // "joint_id %zu: %d", i, joint_ids_[i]);
-    home_offset_[i] = std::stoi(info_.joints[i].parameters.at("home_offset"));
-    invert_[i] = (info_.joints[i].parameters.at("invert") == "true");
-    // RCLCPP_INFO(
-      // rclcpp::get_logger(kDynamixelHardware),
-      // "joint_id %zu: %d %d", i, joint_ids_[i], home_offset_[i]);
+    const auto & joint = info_.joints[i];
+    std::string port = joint.parameters.at("port");
+    uint8_t id =
+      static_cast<uint8_t>(std::stoi(joint.parameters.at("id")));
+    auto & group = port_groups_[port];
 
+    group.joint_ids.push_back(id);
+    group.joint_indices.push_back(static_cast<int>(i));
+    home_offset_[i] = std::stoi(joint.parameters.at("home_offset"));
+    invert_[i] = (joint.parameters.at("invert") == "true");
+    RCLCPP_INFO( rclcpp::get_logger(kDynamixelHardware),
+      "joint[%zu] id=%d offset=%d invert=%s port=%s", i, id, 
+      home_offset_[i], invert_[i] ? "true" : "false", port.c_str());
+
+    // initialize canonical state (single source of truth)
     joints_[i].state.position = 0.0;
     joints_[i].state.velocity = 0.0;
     joints_[i].state.effort   = 0.0;
-
     joints_[i].command.position = 0.0;
     joints_[i].command.velocity = 0.0;
     joints_[i].command.effort   = 0.0;
-
-    RCLCPP_INFO(
-      rclcpp::get_logger(kDynamixelHardware),
-      "joint_id %zu: %d %d", i, joint_ids_[i], home_offset_[i]);
-    RCLCPP_INFO(
-      rclcpp::get_logger(kDynamixelHardware),
-      "joint_id %zu: %d %s", i, joint_ids_[i], invert_[i]? "true":"false" );
   }
+
+  // ===== Protocol config =====
   protocol_version_ =
     std::stof(info.hardware_parameters.at("protocol_version"));
-
-  RCLCPP_INFO(
-    rclcpp::get_logger(kDynamixelHardware),
+  RCLCPP_INFO( rclcpp::get_logger(kDynamixelHardware),
     "Using protocol %.1f", protocol_version_);
 
+  // ===== Dummy mode =====
   if (info_.hardware_parameters.count("use_dummy") &&
       info_.hardware_parameters.at("use_dummy") == "true")
   {
@@ -115,84 +110,93 @@ CallbackReturn DynamixelHardware::on_init(
     return CallbackReturn::SUCCESS;
   }
 
+  // ===== Hardware init =====
   auto usb_port = info_.hardware_parameters.at("usb_port");
   auto baud_rate = std::stoi(info_.hardware_parameters.at("baud_rate"));
-
-  const char * log = nullptr;
-
-  if (!dynamixel_workbench_.init(usb_port.c_str(), baud_rate, &log)) {
+  if (!dynamixel_workbench_.init(usb_port.c_str(), baud_rate, &log))
+  {
     RCLCPP_FATAL(rclcpp::get_logger(kDynamixelHardware), "%s", log);
     return CallbackReturn::ERROR;
   }
 
-  // SAFE: ping only (no torque, no mode changes)
-  for (uint i = 0; i < info_.joints.size(); ++i) {
-    uint16_t model = 0;
-    if (!dynamixel_workbench_.ping(joint_ids_[i], &model, &log)) {
-      RCLCPP_FATAL(rclcpp::get_logger(kDynamixelHardware), "%s", log);
-      return CallbackReturn::ERROR;
+  // ===== Ping devices (per port-group, correct IDs) =====
+  for (auto & [port_name, group] : port_groups_)
+  {
+    for (size_t j = 0; j < group.joint_ids.size(); j++)
+    {
+      uint8_t id = group.joint_ids[j];
+      uint16_t model = 0;
+
+      if (!dynamixel_workbench_.ping(id, &model, &log))
+      {
+        RCLCPP_FATAL( rclcpp::get_logger(kDynamixelHardware),
+          "Ping failed for ID %d: %s", id, log);
+        return CallbackReturn::ERROR;
+      }
+      int idx = group.joint_indices[j];
+      joint_models_[idx] = model;
     }
-    joint_models_[i] = model;
   }
 
-  // GROUP SYNC READ/WRITE
-  group_sync_read_ = dynamixel::GroupSyncRead(port_handler_, packet_handler_, address, length);
-  group_sync_write_ = dynamixel::GroupSyncWrite(port_handler_, packet_handler_, address, length);
-
+  // ===== ROS service node =====
   node_ = std::make_shared<rclcpp::Node>("dynamixel_hardware");
-
   torque_service_ = node_->create_service<std_srvs::srv::SetBool>(
     "/set_torque",
     [this](
       const std::shared_ptr<std_srvs::srv::SetBool::Request> req,
       std::shared_ptr<std_srvs::srv::SetBool::Response> res)
     {
-      if (req->data) {
-        if (enable_torque(true) == return_type::OK) {
+      if (req->data)
+      {
+        if (enable_torque(true) == return_type::OK)
+        {
           res->success = true;
           res->message = "Torque enabled";
-        } else {
+        }
+        else
+        {
           res->success = false;
           res->message = "Failed to enable torque";
         }
-      } else {
-        if (enable_torque(false) == return_type::OK) {
+      }
+      else
+      {
+        if (enable_torque(false) == return_type::OK)
+        {
           res->success = true;
           res->message = "Torque disabled";
-        } else {
+        }
+        else
+        {
           res->success = false;
           res->message = "Failed to disable torque";
         }
       }
     });
+
   executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
   executor_->add_node(node_);
-
-  service_thread_ = std::thread([this]() {
+  service_thread_ = std::thread([this]()
+  {
     executor_->spin();
   });
-
-  RCLCPP_INFO(rclcpp::get_logger(kDynamixelHardware),
-              "on_init complete (no motion enabled)");
+  RCLCPP_INFO(
+    rclcpp::get_logger(kDynamixelHardware),
+    "on_init complete (no motion enabled)");
 
   return CallbackReturn::SUCCESS;
 }
 
 void DynamixelHardware::io_loop()
 {
-  const char * log = nullptr;
-
-  while (running_)
-  {
+  while (running_) {
     auto read_start = std::chrono::steady_clock::now();
     // =========================
     // 1. READ FROM HARDWARE
     // =========================
     std::vector<Joint> local_state(joints_.size());
-
     std::vector<uint8_t> ids(joints_.size());
     std::copy(joint_ids_.begin(), joint_ids_.end(), ids.begin());
-
     std::vector<int32_t> positions(joints_.size(), 0);
     std::vector<int32_t> velocities(joints_.size(), 0);
     std::vector<int32_t> currents(joints_.size(), 0);
@@ -226,73 +230,68 @@ void DynamixelHardware::io_loop()
     }
     else
     {
-      for (size_t i = 0; i < ids.size(); i++)
-      {
-        int32_t pos = 0;
-        dynamixel_workbench_.itemRead(ids[i], kPresentPositionItem, &pos);
-
-	positions[i] = pos + home_offset_[i];
-
-        double rad = dynamixel_workbench_.convertValue2Radian(
-                                         ids[i], positions[i]);
-        if (invert_[i])
+      for (auto & [port_name, group] : port_groups_)
         {
-            rad = -rad;
+          // MX batch
+          if (group.sync_read)
+          {
+            group.sync_read->txRxPacket();
+        
+            for (size_t i = 0; i < group.joint_indices.size(); i++)
+            {
+              int idx = group.joint_indices[i];
+              uint8_t id = group.joint_ids[i];
+              int32_t pos = group.sync_read->getData(id, 
+		control_items_[kPresentPositionItem]->address, 4);
+	      double rad = dynamixel_workbench_.convertValue2Radian(id, pos);
+              joints_[idx].state.position = invert_[idx] ? -rad : rad;
+              joints_[idx].state.velocity = 0.0;
+              joints_[idx].state.effort   = 0.0;
+              RCLCPP_INFO(rclcpp::get_logger(kDynamixelHardware),
+	        "MX id: %u pos: %d rad: %f pos: %d"
+		id, pos, joints_[idx].state.position);
+  	      /*
+              if (home_offset_[i] != 0)
+  	      {
+                RCLCPP_INFO(rclcpp::get_logger(kDynamixelHardware),
+  	         "home_offset id: %d raw pose: %d offset: %d ", joint_ids_[i], pos, home_offset_[i]);
+  	      }
+  	      */
+            }
+          }
+        
+          // AX fallback (separate loop, never mixed)
+          for (size_t i = 0; i < group.joint_indices.size(); i++)
+          {
+            int idx = group.joint_indices[i];
+            uint8_t id = group.joint_ids[i];
+            int32_t pos;
+            dynamixel_workbench_.itemRead(id, kPresentPositionItem, &pos);
+	    double rad = dynamixel_workbench_.convertValue2Radian(id, pos);
+            joints_[idx].state.position = invert_[idx] ? -rad : rad;
+            joints_[idx].state.velocity = 0.0;
+            joints_[idx].state.effort   = 0.0;
+            RCLCPP_INFO(rclcpp::get_logger(kDynamixelHardware),
+		"AX id: %u pos: %d rad: %f pos: %d"
+		id, pos, joints_[idx].state.position);
+  	    /*
+            if (home_offset_[idx] != 0)
+  	    {
+              RCLCPP_INFO(rclcpp::get_logger(kDynamixelHardware),
+  	       "home_offset id: %d raw pose: %d offset: %d ", joint_ids_[idx], pos, home_offset_[idx]);
+  	    }
+  	    */
+          }
         }
-        local_state[i].state.position = rad;
-	/*
-        if (home_offset_[i] != 0)
-	{
-          RCLCPP_INFO(rclcpp::get_logger(kDynamixelHardware),
-	     "home_offset id: %d raw pose: %d offset: %d ", joint_ids_[i], pos, home_offset_[i]);
-	}
-	*/
-      }
     }
 
-    // convert → cache
-    for (size_t i = 0; i < joints_.size(); i++)
-    {
-      local_state[i].state.position =
-        dynamixel_workbench_.convertValue2Radian(ids[i], positions[i]);
-        if (!state_valid_) {
-          RCLCPP_INFO(rclcpp::get_logger(kDynamixelHardware),
-	     "id: %d rad: %f pos: %d", ids[i], local_state[i].state.position, positions[i]);
-	  // initialize command position safely
-          joints_[i].command.position = local_state[i].state.position;
-	}
-
-      local_state[i].state.velocity = 0.0;
-      local_state[i].state.effort   = 0.0;
-    }
-
-    // commit state
-    {
-      std::lock_guard<std::mutex> lock(state_mutex_);
-      state_cache_ = local_state;
-    }
     auto read_end = std::chrono::steady_clock::now();
-    last_read_time_ = std::chrono::duration_cast<std::chrono::nanoseconds>
-	                                           (read_end - read_start);
-    // Initialize first write to be current position
-    if (!state_valid_)
-    {
-      state_valid_ = true;
-      command_cache_ = state_cache_;
-      for (size_t i = 0; i < joints_.size(); i++)
-      {
-        command_cache_[i].command.position = local_state[i].state.position;
-        RCLCPP_INFO(rclcpp::get_logger(kDynamixelHardware),
-          "first command: %d rad %f", joint_ids_[i], command_cache_[i].command.position);
-      }
-    }
+    last_read_time_ = std::chrono::duration_cast<std::chrono::nanoseconds> (read_end - read_start);
 
     // =========================
     //  TORQUE COMMANDS
     // =========================
     if (torque_update_pending_) {
-      const char * log = nullptr;
-
       if (torque_requested_) {
         for (auto id : joint_ids_) {
           if (!dynamixel_workbench_.torqueOn(id, &log)) {
@@ -356,63 +355,97 @@ void DynamixelHardware::io_loop()
     }
     else
     {
-      // ===== Protocol 1 (per-servo writes) =====
-      for (size_t i = 0; i < joints_.size(); i++)
+      // ===== Protocol 1 (per-servo writes, port-group safe) =====
+      for (auto & [port_name, group] : port_groups_)
       {
-        double pos = local_cmd[i].command.position;
-
-        // skip invalid commands
-        if (std::isnan(pos)) {
-          continue;
-        }
-    
-	double cmd_rad = pos;
-        if (invert_[i])
+        if (!group.sync_write)
         {
-            cmd_rad = -cmd_rad;
+          RCLCPP_WARN(
+            rclcpp::get_logger(kDynamixelHardware),
+            "No sync_write for port %s", port_name.c_str());
+          continue;
         }
-        int32_t value = dynamixel_workbench_.convertRadian2Value(
-                                         joint_ids_[i], cmd_rad);
-
-        value -= home_offset_[i];
-	/*
-        if (home_offset_[i] != 0)
-	{
-          // RCLCPP_INFO(rclcpp::get_logger(kDynamixelHardware),
-	  //    "home_offset id: %d raw pose: %d offset: %d ", joint_ids_[i], value, home_offset_[i]);
-	}
-	*/
-	if (first_write_) {
-          RCLCPP_INFO(rclcpp::get_logger(kDynamixelHardware),
-	     "first write id: %d rad: %f pos: %d ", joint_ids_[i], pos, value);
-	} 
-	/*
-	else {
-          RCLCPP_INFO(rclcpp::get_logger(kDynamixelHardware),
-	     "later write id: %d rad: %f pos: %d ", joint_ids_[i], pos, value);
-	}
-	*/
     
-        // skip small/no-op movements
-        if (!first_write_ &&
-            std::abs(value - last_sent_cmd_[i]) <= CMD_EPS)
+        group.sync_write->clearParam();
+    
+        bool has_sync_targets = false;
+    
+        // ---- Stage commands ----
+        for (size_t j = 0; j < group.joint_indices.size(); j++)
         {
-          continue;
-        }
-	if (!torque_enabled_) {
-          continue;
+          int i = group.joint_indices[j];
+          uint8_t id = group.joint_ids[j];
+          double pos = joints_[i].command.position;
+    
+          if (std::isnan(pos) || !torque_enabled_)
+            continue;
+          double cmd_rad = invert_[i] ? -pos : pos;
+          int32_t value = dynamixel_workbench_.convertRadian2Value(id, cmd_rad);
+          value -= home_offset_[i];
+          if (first_write_)
+          {
+            RCLCPP_INFO(
+              rclcpp::get_logger(kDynamixelHardware),
+              "first write id: %d rad: %f pos: %d",
+              id, pos, value);
+          }
+          if (!first_write_ &&
+              std::abs(value - last_sent_cmd_[i]) <= CMD_EPS)
+          {
+            continue;
+          }
+    
+          // ===== AX path (immediate write) =====
+          if (!group.sync_write)
+          {
+            bool ok = dynamixel_workbench_.itemWrite(
+              id, kGoalPositionItem, value, &log);
+            if (!ok)
+            {
+              RCLCPP_WARN( rclcpp::get_logger(kDynamixelHardware),
+                "AX write failed ID %d: %s", id, log);
+            }
+            else
+            {
+              last_sent_cmd_[i] = value;
+            }
+            continue;
+          }
+    
+          // ===== MX / XL sync-write path =====
+          uint8_t data[4];
+          data[0] = DXL_LOBYTE(DXL_LOWORD(value));
+          data[1] = DXL_HIBYTE(DXL_LOWORD(value));
+          data[2] = DXL_LOBYTE(DXL_HIWORD(value));
+          data[3] = DXL_HIBYTE(DXL_HIWORD(value));
+    
+          bool added = group.sync_write->addParam(id, data);
+    
+          if (!added)
+          {
+            RCLCPP_WARN(
+              rclcpp::get_logger(kDynamixelHardware),
+              "SyncWrite addParam failed ID %d", id);
+            continue;
+          }
+    
+          last_sent_cmd_[i] = value;
+          has_sync_targets = true;
         }
     
-        bool ok = dynamixel_workbench_.itemWrite(
-          joint_ids_[i], kGoalPositionItem, value, &log);
-
-        if (!ok) {
-          RCLCPP_WARN( rclcpp::get_logger(kDynamixelHardware),
-            "Write failed for ID %d: %s", joint_ids_[i], log);
-          continue;
-        }
+        // ---- Flush MX/XL group ----
+        if (has_sync_targets)
+        {
+          bool ok = group.sync_write->txPacket();
     
-        last_sent_cmd_[i] = value;
+          if (!ok)
+          {
+            RCLCPP_WARN(
+              rclcpp::get_logger(kDynamixelHardware),
+              "SyncWrite txPacket failed on port %s",
+              port_name.c_str());
+          }
+        }
       }
     
       first_write_ = false;
@@ -552,58 +585,80 @@ CallbackReturn DynamixelHardware::on_deactivate(
 }
 
 return_type DynamixelHardware::read(
-  const rclcpp::Time & /* time */,
-  const rclcpp::Duration & /* period */)
+  const rclcpp::Time &,
+  const rclcpp::Duration &)
 {
-  if (use_dummy_) {
+  if (use_dummy_)
+  {
     return return_type::OK;
   }
+
   std::lock_guard<std::mutex> lock(state_mutex_);
-
-  std::vector<uint8_t> ids(info_.joints.size(), 0);
-  std::vector<int32_t> positions(info_.joints.size(), 0);
-  std::vector<int32_t> velocities(info_.joints.size(), 0);
-  std::vector<int32_t> currents(info_.joints.size(), 0);
-
-  std::copy(joint_ids_.begin(), joint_ids_.end(), ids.begin());
-  const char * log = nullptr;
-
-  if (protocol_version_ >= 2.0f) {
-    // existing syncRead logic
-    if (!dynamixel_workbench_.syncRead(
-        kPresentPositionVelocityCurrentIndex, ids.data(), ids.size(), &log))
+  // ===== PORT-GROUPED READ =====
+  for (auto & [port_name, group] : port_groups_)
+  {
+    // ============================
+    // MX / XL SYNC READ PATH
+    // ============================
+    if (group.sync_read)
     {
-      RCLCPP_ERROR(rclcpp::get_logger(kDynamixelHardware), "%s", log);
-    }
+      group.sync_read->txRxPacket();
 
-    if (!dynamixel_workbench_.getSyncReadData(
-        kPresentPositionVelocityCurrentIndex, ids.data(), ids.size(),
-        control_items_[kPresentCurrentItem]->address,
-        control_items_[kPresentCurrentItem]->data_length, currents.data(), &log))
-    {
-      RCLCPP_ERROR(rclcpp::get_logger(kDynamixelHardware), "%s", log);
-    }
+      for (size_t j = 0; j < group.joint_indices.size(); j++)
+      {
+        int idx = group.joint_indices[j];
+        uint8_t id = group.joint_ids[j];
 
-    if (!dynamixel_workbench_.getSyncReadData(
-        kPresentPositionVelocityCurrentIndex, ids.data(), ids.size(),
-        control_items_[kPresentVelocityItem]->address,
-        control_items_[kPresentVelocityItem]->data_length, velocities.data(), &log))
-    {
-      RCLCPP_ERROR(rclcpp::get_logger(kDynamixelHardware), "%s", log);
-    }
+        int32_t pos = group.sync_read->getData(
+          id,
+          control_items_[kPresentPositionItem]->address,
+          control_items_[kPresentPositionItem]->data_length);
 
-    if (!dynamixel_workbench_.getSyncReadData(
-        kPresentPositionVelocityCurrentIndex, ids.data(), ids.size(),
-        control_items_[kPresentPositionItem]->address,
-        control_items_[kPresentPositionItem]->data_length, positions.data(), &log))
-    {
-      RCLCPP_ERROR(rclcpp::get_logger(kDynamixelHardware), "%s", log);
-    }
+        int32_t vel = group.sync_read->getData(
+          id,
+          control_items_[kPresentVelocityItem]->address,
+          control_items_[kPresentVelocityItem]->data_length);
 
-  } else {
-      for (std::size_t i = 0; i < ids.size(); ++i) {
-          joints_[i].state = state_cache_[i].state;
+        int32_t cur = group.sync_read->getData(
+          id,
+          control_items_[kPresentCurrentItem]->address,
+          control_items_[kPresentCurrentItem]->data_length);
+
+        joints_[idx].state.position =
+          dynamixel_workbench_.convertValue2Radian(id, pos);
+
+        joints_[idx].state.velocity = vel;
+        joints_[idx].state.effort   = cur;
       }
+    }
+
+    // ============================
+    // AX FALLBACK PATH (PER JOINT)
+    // ============================
+    for (size_t j = 0; j < group.joint_indices.size(); j++)
+    {
+      int idx = group.joint_indices[j];
+      uint8_t id = group.joint_ids[j];
+
+      int32_t pos;
+
+      if (!dynamixel_workbench_.itemRead(
+            id,
+            kPresentPositionItem,
+            &pos))
+      {
+        RCLCPP_WARN(
+          rclcpp::get_logger(kDynamixelHardware),
+          "AX read failed for ID %d", id);
+        continue;
+      }
+
+      joints_[idx].state.position =
+        dynamixel_workbench_.convertValue2Radian(id, pos);
+
+      joints_[idx].state.velocity = 0.0;
+      joints_[idx].state.effort   = 0.0;
+    }
   }
 
   return return_type::OK;
@@ -613,19 +668,7 @@ return_type DynamixelHardware::write(
   const rclcpp::Time & /* time */,
   const rclcpp::Duration & /* period */)
 {
-  std::lock_guard<std::mutex> lock(command_mutex_);
-
-  if (!state_valid_)
-  {
-    return return_type::OK;  // or skip hardware write
-  }
-  for (size_t i = 0; i < joints_.size(); i++)
-  {
-    command_cache_[i].command.position = joints_[i].command.position;
-  }
-
-  command_updated_ = true;
-
+  // Noop, Commands are read directly from joints_[] in io_loop
   return return_type::OK;
 }
 
@@ -649,7 +692,6 @@ return_type DynamixelHardware::enable_torque(const bool enabled)
 
 return_type DynamixelHardware::set_control_mode(const ControlMode & mode, const bool force_set)
 {
-  const char * log = nullptr;
   mode_changed_ = false;
 
   if (mode == ControlMode::Velocity && (force_set || control_mode_ != ControlMode::Velocity)) {
@@ -725,7 +767,6 @@ return_type DynamixelHardware::reset_command()
 
 CallbackReturn DynamixelHardware::set_joint_params()
 {
-  const char * log = nullptr;
   for (uint i = 0; i < info_.joints.size(); ++i) {
     for (auto paramName : kExtraJointParameters) {
       if (info_.joints[i].parameters.find(paramName) != info_.joints[i].parameters.end()) {

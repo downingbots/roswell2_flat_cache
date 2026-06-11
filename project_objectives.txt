@@ -255,3 +255,27 @@ Goal:
   * left/right U2D2 buses
   * controller_manager cycles
 
+
+----------
+Below are the files to upload. We will try to reach the objectives
+in project_objectives.txt.  In general, all suggested changes by
+you will be in "dif format" from one of the following files.
+
+files:
+dynamixel_hardware.cpp
+https://github.com/downingbots/roswell2_flat_cache/blob/cc6ce139d730b1d530fd1912a8798f8c9087ce75/dynamixel_hardware.cpp
+
+dynamixel_hardware.hpp
+https://github.com/downingbots/roswell2_flat_cache/blob/cc6ce139d730b1d530fd1912a8798f8c9087ce75/dynamixel_hardware.hpp
+
+hardware_controller_manager.yaml
+https://github.com/downingbots/roswell2_flat_cache/blob/cc6ce139d730b1d530fd1912a8798f8c9087ce75/hardware_controller_manager.yaml
+
+project_objectives.txt : 
+https://github.com/downingbots/roswell2_flat_cache/blob/cc6ce139d730b1d530fd1912a8798f8c9087ce75/project_objectives.txt
+
+roswell2_system.ros2_control.xacro:
+https://github.com/downingbots/roswell2_flat_cache/blob/cc6ce139d730b1d530fd1912a8798f8c9087ce75/roswell2_system.ros2_control.xacro
+
+
+

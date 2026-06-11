@@ -17,6 +17,7 @@
 
 #include <dynamixel_workbench_toolbox/dynamixel_workbench.h>
 
+#include <unordered_map>
 #include <map>
 #include <vector>
 
@@ -133,38 +134,26 @@ private:
   std::atomic<bool> torque_enabled_{true};
   std::atomic<bool> torque_requested_{true};
   std::atomic<bool> torque_update_pending_{false};
-  // ARD: done
 
   DynamixelWorkbench dynamixel_workbench_;
-  // std::map<const char * const, const ControlItem *> control_items_;
   std::map<std::string, const ControlItem *> control_items_;
   std::vector<Joint> joints_;
   std::vector<uint8_t> joint_ids_;
   std::vector<int16_t> home_offset_;
   std::vector<bool> invert_;
  
-  // bool torque_enabled_{false};
   ControlMode control_mode_{ControlMode::Position};
   bool mode_changed_{false};
   bool use_dummy_{false};
   float protocol_version_{1.0f};
-  dynamixel::GroupSyncRead group_sync_read_;
-  dynamixel::GroupSyncWrite group_sync_write_;
-
-  /* todo: add to hw class:
-   * bool use_group_sync_ = false;
-   * node->declare_parameter("use_group_sync", false);
-   * node->get_parameter("use_group_sync", use_group_sync_);
-   * std::map<std::string, ServoGroup> port_groups_;
-   */
-  struct ServoGroup
+  struct PortGroup
   {
-    std::string port_name;
-    std::vector<int> ids;
-  
-    std::unique_ptr<dynamixel::GroupSyncRead>  sync_read;
+    std::vector<uint8_t> joint_ids;
+    std::vector<int> joint_indices;
+    std::unique_ptr<dynamixel::GroupSyncRead> sync_read;
     std::unique_ptr<dynamixel::GroupSyncWrite> sync_write;
   };
+  std::unordered_map<std::string, PortGroup> port_groups_;
 };
 }  // namespace dynamixel_hardware
 
